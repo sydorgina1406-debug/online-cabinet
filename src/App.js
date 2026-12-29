@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import NoteActions from './NoteActions';
+import { OWNER_EMAIL as ПОЧТА_ВЛАДЕЛИЦЫ, resolveProfile, matchesSession } from './cabinetProfile.mjs';
 import { initializeApp } from 'firebase/app';
 import {
-  getFirestore, doc, onSnapshot, setDoc, getDoc,
+  getFirestore, doc, onSnapshot, setDoc, getDoc, getDocFromServer,
   updateDoc, collection, deleteDoc, addDoc, writeBatch, arrayUnion, getDocs
 } from 'firebase/firestore';
 import {
@@ -361,12 +362,13 @@ const writeJsonStorage = (key, value) => {
   } catch (e) {}
 };
 
-const getBoardBackupKey = (id) => `${BOARD_BACKUP_PREFIX}${id}`;
+const getBoardBackupKey = (id, uid) => `${BOARD_BACKUP_PREFIX}${uid}_${id}`;
 // Локальная копия стола: читаем, а если она старше срока — стираем и считаем, что её нет.
-const readBoardBackup = (id) => {
-  const копия = readJsonStorage(getBoardBackupKey(id));
+const readBoardBackup = (id, uid) => {
+  if (!uid) return null;
+  const копия = readJsonStorage(getBoardBackupKey(id, uid));
   if ((копия?.updatedAt && Date.now() - копия.updatedAt > BOARD_BACKUP_TTL_MS)) {
-    try { window.localStorage.removeItem(getBoardBackupKey(id)); } catch (e) {}
+    try { window.localStorage.removeItem(getBoardBackupKey(id, uid)); } catch (e) {}
     return null;
   }
   return копия;
@@ -431,7 +433,7 @@ const очиститьКомнату = async (идКомнаты, uid) => {
   }
   // сразу ставим свежую отметку, иначе обновление страницы в ближайшие минуты сочло бы комнату забытой
   await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `room_${идКомнаты}`, '_meta'), { lastActiveAt: Date.now() });
-  try { window.localStorage.removeItem(getBoardBackupKey(идКомнаты)); } catch (e) {}
+  try { window.localStorage.removeItem(getBoardBackupKey(идКомнаты, uid)); } catch (e) {}
 };
 const extractDriveFileId = (url) => {
   if (!url) return null;
@@ -754,9 +756,7 @@ const renderDiceFace = (value, dotColor) => {
   );
 };
 // ===== Страница «Подписчики» (только для владелицы платформы) =====
-const ПОЧТА_ВЛАДЕЛИЦЫ = 'sydorgina1406@gmail.com';
-// Владелица = вошла по почте (не анонимно), почта совпала. Правила Firestore проверяют то же самое на сервере.
-const этоВладелица = (u) => !!(u && !u.isAnonymous && String(u.email || '').trim().toLowerCase() === ПОЧТА_ВЛАДЕЛИЦЫ);
+const этоВладелица = (u, профиль) => matchesSession(u, профиль) && профиль.owner;
 const два = (n) => String(n).padStart(2, '0');
 // Дата ГГГГ-ММ-ДД по локальному времени браузера (без toISOString, чтобы не съезжал день).
 const датаВСтроку = (d) => `${d.getFullYear()}-${два(d.getMonth() + 1)}-${два(d.getDate())}`;
@@ -795,7 +795,7 @@ const СРОКИ_ПОДПИСКИ = [
   { id: '1', подпись: '1 месяц', мес: 1 }, { id: '3', подпись: '3 месяца', мес: 3 },
   { id: '6', подпись: '6 месяцев', мес: 6 }, { id: '12', подпись: 'Год', мес: 12 }, { id: 'своя', подпись: 'Своя дата', мес: 0 }
 ];
-function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt, ошибкаТекст }) {
+function ОкноПодписчиков({ профиль, onClose, notify, askConfirm, askPrompt, ошибкаТекст }) {
   const [список, setСписок] = useState(null); // null = ещё грузится
   const [ошибкаЧтения, setОшибкаЧтения] = useState('');
   const [занято, setЗанято] = useState(false);
@@ -804,7 +804,7 @@ function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt
   const [срок, setСрок] = useState('1');
   const [своя, setСвоя] = useState('');
   useEffect(() => {
-    if (!этоВладелица(auth.currentUser)) return undefined;
+    if (!этоВладелица(auth.currentUser, профиль)) return undefined;
     const отписка = onSnapshot(collection(db, 'artifacts', appId, 'subscribers'),
       (s) => { setОшибкаЧтения(''); setСписок(s.docs.map(d => ({ почта: d.id, имя: String(d.data().name || ''), до: String(d.data().until || '') }))); },
       (e) => { setСписок([]); setОшибкаЧтения('Не удалось получить список: ' + ошибкаТекст(e)); });
@@ -813,7 +813,7 @@ function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt
   const сегодня = сегодняСтрокой();
   const отсортирован = (список || []).slice().sort((a, b) => (a.до < b.до ? -1 : a.до > b.до ? 1 : a.почта.localeCompare(b.почта)));
   const записать = async (действие, успех) => {
-    if (!этоВладелица(auth.currentUser)) { notify('Эта страница только для владелицы платформы.'); return; }
+    if (!этоВладелица(auth.currentUser, профиль)) { notify('Эта страница только для владелицы платформы.'); return; }
     setЗанято(true);
     try { await действие(); if (успех) notify(успех); }
     catch (e) { notify('Не удалось сохранить: ' + ошибкаТекст(e), 7000); }
@@ -840,7 +840,7 @@ function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt
   };
   // Перенос записи на другую почту: новый документ (те же name и until) и удаление старого — одной пачкой.
   const изменитьПочту = async (п) => {
-    if (!этоВладелица(auth.currentUser)) { notify('Эта страница только для владелицы платформы.'); return; }
+    if (!этоВладелица(auth.currentUser, профиль)) { notify('Эта страница только для владелицы платформы.'); return; }
     if (п.почта === ПОЧТА_ВЛАДЕЛИЦЫ) { notify('Почту владелицы менять нельзя: вы потеряете доступ к этой странице.'); return; }
     const ввод = await askPrompt(`Новая почта для ${п.почта}:`, п.почта, 'имя@сайт.ру');
     if (ввод === null) return;
@@ -863,7 +863,7 @@ function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt
     finally { setЗанято(false); }
   };
   const добавить = async () => {
-    if (!этоВладелица(auth.currentUser)) { notify('Эта страница только для владелицы платформы.'); return; }
+    if (!этоВладелица(auth.currentUser, профиль)) { notify('Эта страница только для владелицы платформы.'); return; }
     const п = почта.trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(п)) { notify('Проверьте почту: она должна выглядеть как имя@сайт.ру'); return; }
     let до;
@@ -927,13 +927,15 @@ function ОкноПодписчиков({ onClose, notify, askConfirm, askPrompt
                   <div className="text-xs truncate opacity-70">{п.почта}</div>
                   <div className="text-xs font-bold mt-0.5" style={{ color: цвет }}>до {датаДляЭкрана(п.до)} · {текст}</div>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                {п.почта === ПОЧТА_ВЛАДЕЛИЦЫ && профиль.email !== ПОЧТА_ВЛАДЕЛИЦЫ ? (
+                  <span className="text-xs font-bold">Основной вход владелицы</span>
+                ) : <div className="flex flex-wrap gap-1.5">
                   <button disabled={занято} onClick={() => продлить(п, 1)} className={кнопка} style={{ color: COLORS.forest, borderColor: `${COLORS.forest}40` }}>+1 месяц</button>
                   <button disabled={занято} onClick={() => продлить(п, 3)} className={кнопка} style={{ color: COLORS.forest, borderColor: `${COLORS.forest}40` }}>+3 месяца</button>
                   <button disabled={занято} onClick={() => отключить(п)} className={кнопка} style={{ color: COLORS.terra, borderColor: `${COLORS.terra}40` }}>Отключить</button>
                   {п.почта !== ПОЧТА_ВЛАДЕЛИЦЫ && <button disabled={занято} onClick={() => изменитьПочту(п)} className={кнопка} style={{ color: COLORS.plum, borderColor: `${COLORS.plum}40` }}>Изменить почту</button>}
                   <button disabled={занято} onClick={() => удалить(п)} className={кнопка} style={{ color: '#B3261E', borderColor: '#B3261E40' }}>Удалить</button>
-                </div>
+                </div>}
               </div>
             );
           })}
@@ -955,6 +957,9 @@ function UndoTimer({ expiresAt }) {
 }
 export default function App() {
   const [user, setUser] = useState(null);
+  const [профиль, setПрофиль] = useState(null);
+  // Идентификатор входа остаётся у Firebase. Личные данные привязаны к кабинету.
+  const profileUid = matchesSession(user, профиль) ? профиль.profileUid : null;
   const [roomId, setRoomId] = useState('');
   const [свояСсылка, setСвояСсылка] = useState(false);
   const [менюОткрыто, setМенюОткрыто] = useState(false);
@@ -974,6 +979,10 @@ export default function App() {
   const [inRoom, setInRoom] = useState(false);
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [isClientMode, setIsClientMode] = useState(false);
+  // Смена пользователя в другой вкладке не должна оставлять открытым прежний стол.
+  useEffect(() => {
+    if (профиль && !profileUid && !isClientMode) window.location.reload();
+  }, [профиль, profileUid, isClientMode]);
   const [isMuted, setIsMuted] = useState(false);
   const [isLaserMode, setIsLaserMode] = useState(false);
   const [isCheckingKey, setIsCheckingKey] = useState(false);
@@ -1564,7 +1573,7 @@ export default function App() {
       });
     }
     
-    const backup = roomId ? readBoardBackup(roomId) : null;
+    const backup = roomId ? readBoardBackup(roomId, profileUid) : null;
     pushResult({
       id: 'backup',
       title: 'Резервная копия стола',
@@ -2014,8 +2023,8 @@ export default function App() {
     if (typeof window !== 'undefined') window.localStorage.setItem('makAudioDeviceId', selectedAudioDeviceId || '');
   }, [selectedAudioDeviceId]);
   useEffect(() => {
-    if (!roomId || isClientMode) return;
-    writeJsonStorage(LAST_ROOM_STORAGE_KEY, {
+    if (!roomId || isClientMode || !profileUid) return;
+    writeJsonStorage(`${LAST_ROOM_STORAGE_KEY}_${profileUid}`, {
       id: roomId,
       updatedAt: Date.now(),
       userName,
@@ -2024,7 +2033,7 @@ export default function App() {
     try {
       window.sessionStorage.setItem(ACTIVE_ROOM_SESSION_KEY, roomId);
     } catch (e) {}
-  }, [roomId, isClientMode, userName]);
+  }, [roomId, isClientMode, userName, profileUid, свояСсылка]);
   useEffect(() => {
     if (!roomId || !isClientMode || !isAuthorized || !userName) return;
     writeJsonStorage(LAST_CLIENT_ROOM_STORAGE_KEY, {
@@ -2037,12 +2046,12 @@ export default function App() {
     } catch (e) {}
   }, [roomId, isClientMode, isAuthorized, userName]);
   useEffect(() => {
-    if (!roomId || !isAuthorized || isClientMode) return;
+    if (!roomId || !isAuthorized || isClientMode || !profileUid) return;
     const elementsToBackup = cardsOnTable.filter(c => !c.id?.startsWith('_'));
-    const backup = readBoardBackup(roomId);
+    const backup = readBoardBackup(roomId, profileUid);
     setHasLocalBoardBackup(Boolean(backup?.elements?.length));
     if (elementsToBackup.length === 0) return;
-    writeJsonStorage(getBoardBackupKey(roomId), {
+    writeJsonStorage(getBoardBackupKey(roomId, profileUid), {
       roomId,
       elements: elementsToBackup,
       tableBg,
@@ -2050,7 +2059,7 @@ export default function App() {
       updatedAt: Date.now()
     });
     setHasLocalBoardBackup(true);
-  }, [roomId, isAuthorized, isClientMode, cardsOnTable, tableBg, activeDeckData]);
+  }, [roomId, isAuthorized, isClientMode, cardsOnTable, tableBg, activeDeckData, profileUid]);
   useEffect(() => {
     if (isVideoModalOpen) refreshMediaDevices(false, callMediaMode);
   }, [isVideoModalOpen, callMediaMode]);
@@ -2062,12 +2071,16 @@ export default function App() {
   }, [hiddenDeckIds]);
   const publicRoomCollectionRef = (targetRoomId = roomId) => collection(db, 'artifacts', appId, 'public', 'data', `room_${targetRoomId}`);
   const publicRoomDocRef = (targetRoomId, elementId) => doc(db, 'artifacts', appId, 'public', 'data', `room_${targetRoomId}`, elementId);
-  const privateRoomNotesCollectionRef = (targetRoomId = roomId) => collection(db, 'artifacts', appId, 'users', user.uid, 'private_room_notes', targetRoomId, 'items');
-  const privateRoomNoteDocRef = (targetRoomId, elementId) => doc(db, 'artifacts', appId, 'users', user.uid, 'private_room_notes', targetRoomId, 'items', elementId);
+  const privateRoomNotesCollectionRef = (targetRoomId = roomId) => collection(db, 'artifacts', appId, 'users', profileUid, 'private_room_notes', targetRoomId, 'items');
+  const privateRoomNoteDocRef = (targetRoomId, elementId) => doc(db, 'artifacts', appId, 'users', profileUid, 'private_room_notes', targetRoomId, 'items', elementId);
   const isPrivateElement = (element) => element?.type === 'private-text';
-  const getElementDocRef = (targetRoomId, element) => (isPrivateElement(element) && user?.uid)
-    ? privateRoomNoteDocRef(targetRoomId, element.id)
-    : publicRoomDocRef(targetRoomId, element.id);
+  const getElementDocRef = (targetRoomId, element) => {
+    if (!isPrivateElement(element)) return publicRoomDocRef(targetRoomId, element.id);
+    if (!profileUid || !matchesSession(auth.currentUser, профиль)) {
+      throw new Error('Войдите в кабинет для работы с личной заметкой.');
+    }
+    return privateRoomNoteDocRef(targetRoomId, element.id);
+  };
   const writeElementToRoom = (targetRoomId, element) => setDoc(getElementDocRef(targetRoomId, element), element);
   const updateElementOnTable = (element, updates) => updateDoc(getElementDocRef(roomId, element), updates).catch(e => notify("Ошибка сохранения объекта: " + getFriendlyErrorText(e)));
   const deleteElementFromRoom = (targetRoomId, element) => deleteDoc(getElementDocRef(targetRoomId, element));
@@ -2088,15 +2101,19 @@ export default function App() {
     }
   }, [inRoom, isClientMode]);
   useEffect(() => {
-    if (!user || !isDbConnected || isClientMode) return;
-    const unsubDecks = onSnapshot(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_decks'), (s) => {
+    if (!profileUid || !isDbConnected || isClientMode) {
+      setCloudDecks([]);
+      setSavedNotes([]);
+      return;
+    }
+    const unsubDecks = onSnapshot(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_decks'), (s) => {
       setCloudDecks(s.docs.map(d => ({ id: d.id, ...d.data() })));
     });
-    const unsubNotes = onSnapshot(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_notes'), (s) => {
+    const unsubNotes = onSnapshot(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_notes'), (s) => {
       setSavedNotes(s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.createdAt - a.createdAt));
     });
     return () => { unsubDecks(); unsubNotes(); };
-  }, [user, isDbConnected, isClientMode]);
+  }, [profileUid, isDbConnected, isClientMode]);
   // пока колода выбирается и пишется в комнату, «пустой» снимок комнаты не должен её сбрасывать
   const идётЗаписьКолоды = useRef(false);
   useEffect(() => {
@@ -2132,7 +2149,7 @@ export default function App() {
         else if (d.id === '_timer_state') { естьТаймер = true; setSessionTimer(data); }
         else if (!d.id.startsWith('_')) {
           if (data.type === 'private-text') {
-            if (!isClientMode && user?.uid) {
+            if (!isClientMode && profileUid) {
               setDoc(privateRoomNoteDocRef(roomId, d.id), { ...data, id: d.id, type: 'private-text' })
                 .then(() => deleteDoc(publicRoomDocRef(roomId, d.id)))
                 .catch(() => {});
@@ -2148,7 +2165,7 @@ export default function App() {
       publicElements = cards;
       mergeElements();
     });
-    const pUnsub = !isClientMode && user?.uid
+    const pUnsub = !isClientMode && profileUid
       ? onSnapshot(privateRoomNotesCollectionRef(roomId), (snap) => {
           privateElements = snap.docs.map(d => ({ id: d.id, ...d.data(), type: 'private-text' }));
           mergeElements();
@@ -2160,7 +2177,7 @@ export default function App() {
       setCursors(cur);
     });
     return () => { tUnsub(); pUnsub(); cUnsub(); };
-  }, [user, isAuthorized, roomId, isDbConnected, isClientMode]);
+  }, [user, profileUid, isAuthorized, roomId, isDbConnected, isClientMode]);
   const handleMouseMove = (e) => {
     if (!isAuthorized || !isDbConnected || !user || !roomId) return;
     const now = Date.now();
@@ -2260,10 +2277,12 @@ export default function App() {
     }
   };
   // Общий вход в кабинет психолога (по ссылке из письма).
-  const enterRoomAsPsy = (name, логин) => {
+  const enterRoomAsPsy = (name, логин, uid) => {
     let своиКабинет = true;
     if (!roomId) {
-      const сохранённый = readJsonStorage(LAST_ROOM_STORAGE_KEY);
+      const прежний = readJsonStorage(LAST_ROOM_STORAGE_KEY);
+      const сохранённый = readJsonStorage(`${LAST_ROOM_STORAGE_KEY}_${uid}`)
+        || (прежний?.userName === name + ' (Мастер)' ? прежний : null);
       const постоянная = идКомнатыПсихолога(логин || name);
       // если психолог сам сменил ссылку, уважаем его выбор
       const выбранная = (сохранённый?.id && сохранённый?.custom) ? сохранённый.id : постоянная;
@@ -2279,16 +2298,9 @@ export default function App() {
     setIsClientMode(false); window._isClientMode = false; setIsAuthorized(true); setInRoom(true); setShowKeyPrompt(false);
     notify(своиКабинет ? `Привет, ${name}! Ваш кабинет на месте, загружаю колоды...` : `Привет, ${name}! Загружаю колоды...`);
   };
-  // Список допущенных: artifacts/<appId>/subscribers/<почта в нижнем регистре>, поля name и until (ГГГГ-ММ-ДД).
-  // Возвращает { name } или null, если документа нет либо срок вышел. Сетевые сбои пробрасывает наружу.
-  const проверитьПодписку = async (почта) => {
-    const снимок = await getDoc(doc(db, 'artifacts', appId, 'subscribers', String(почта || '').trim().toLowerCase()));
-    if (!снимок.exists()) return null;
-    const данные = снимок.data() || {};
-    const срок = new Date(String(данные.until || '').trim()).getTime();
-    // подписка действует включительно по указанную дату (+ сутки, как и раньше)
-    if (!срок || Date.now() >= (срок + 86400000)) return null;
-    return { name: String(данные.name || '').trim() || 'коллега' };
+  const прочитатьДоступ = async (раздел, ключ) => {
+    const снимок = await getDocFromServer(doc(db, 'artifacts', appId, раздел, ключ));
+    return снимок.exists() ? снимок.data() : null;
   };
   // Единая точка входа психолога после того, как в Firebase появился пользователь с почтой:
   // подписка -> кабинет (или отказ). Вызывается из автовхода, из входа по ссылке и из слушателя смены
@@ -2308,9 +2320,17 @@ export default function App() {
     входПсихолога.current = попытка;
     попытка.обещание = (async () => {
       try {
-        const подписка = await проверитьПодписку(u.email);
-        if (!подписка) { попытка.состояние = 'нет'; await отказатьБезПодписки(); return false; }
-        enterRoomAsPsy(подписка.name, почтаU);
+        const доступ = await resolveProfile(u, прочитатьДоступ);
+        const текущий = auth.currentUser;
+        if (входПсихолога.current !== попытка || текущий?.uid !== попытка.uid ||
+            текущий?.email?.toLowerCase() !== почтаU) return false;
+        if (!доступ || !matchesSession(текущий, доступ)) {
+          попытка.состояние = 'нет';
+          await отказатьБезПодписки();
+          return false;
+        }
+        setПрофиль(доступ);
+        enterRoomAsPsy(доступ.name, доступ.login, доступ.profileUid);
         попытка.состояние = 'вошёл';
         return true;
       } catch (e) {
@@ -2502,7 +2522,7 @@ export default function App() {
     setСвояСсылка(true);
     setRoomId(новая);
     roomIdRef.current = новая;
-    writeJsonStorage(LAST_ROOM_STORAGE_KEY, { id: новая, updatedAt: Date.now(), userName, custom: true });
+    writeJsonStorage(`${LAST_ROOM_STORAGE_KEY}_${profileUid}`, { id: новая, updatedAt: Date.now(), userName, custom: true });
     notify("Новая ссылка готова. Отправьте её клиенту кнопкой «Ссылка».");
   };
   const вернутьПостояннуюСсылку = () => {
@@ -2510,7 +2530,7 @@ export default function App() {
     setСвояСсылка(false);
     setRoomId(постоянная);
     roomIdRef.current = постоянная;
-    writeJsonStorage(LAST_ROOM_STORAGE_KEY, { id: постоянная, updatedAt: Date.now(), userName, custom: false });
+    writeJsonStorage(`${LAST_ROOM_STORAGE_KEY}_${profileUid}`, { id: постоянная, updatedAt: Date.now(), userName, custom: false });
     notify("Вернула вашу постоянную ссылку.");
   };
   const shareLinkToClient = async () => {
@@ -2526,7 +2546,7 @@ export default function App() {
   };
   const restoreLocalBoardBackup = async () => {
     if (!roomId || !user) return notify("Сначала войдите в сессию");
-    const backup = readBoardBackup(roomId);
+    const backup = readBoardBackup(roomId, profileUid);
     if (!backup?.elements?.length) return notify("Локальная копия стола не найдена");
     const date = backup.updatedAt ? new Date(backup.updatedAt).toLocaleString('ru-RU') : 'без даты';
     const ok = await askConfirm(`Восстановить локальную копию стола от ${date}? Текущий стол будет очищен.`);
@@ -2558,14 +2578,14 @@ export default function App() {
   };
   // Завершить сессию: стол, заметки, записки и служебные документы комнаты удаляются у всех.
   const завершитьСессию = async () => {
-    if (isClientMode || !roomId || !user?.uid) return;
+    if (isClientMode || !roomId || !profileUid) return;
     const ок = await askConfirm("Завершить сессию? Стол, заметки и записки будут очищены у вас и у клиента. Это нельзя отменить.");
     if (!ок) return;
     if (undoStack?.timeoutId) clearTimeout(undoStack.timeoutId);
     setUndoStack(null);
     notify("Очищаю стол...");
     try {
-      await очиститьКомнату(roomId, user.uid);
+      await очиститьКомнату(roomId, profileUid);
       setHasLocalBoardBackup(false);
       notify("Сессия завершена, стол очищен");
     } catch (e) {
@@ -2578,11 +2598,11 @@ export default function App() {
   // отметка свежая.
   const забытаяКомнатаПроверена = useRef('');
   useEffect(() => {
-    if (!inRoom || isClientMode || !isAuthorized || !roomId || !user?.uid || !isDbConnected) return;
+    if (!inRoom || isClientMode || !isAuthorized || !roomId || !profileUid || !isDbConnected) return;
     // только своя комната: постоянная (из логина) или временная ссылка, сделанная самим психологом
     const своя = свояСсылка || roomId === идКомнатыПсихолога(логинПсихолога);
     if (!своя) return;
-    const uid = user.uid;
+    const uid = profileUid;
     const метаДок = doc(db, 'artifacts', appId, 'public', 'data', `room_${roomId}`, '_meta');
     let отменено = false;
     const отметиться = () => { if (!отменено) setDoc(метаДок, { lastActiveAt: Date.now() }).catch(() => {}); };
@@ -2605,7 +2625,7 @@ export default function App() {
     })();
     const таймер = setInterval(отметиться, META_ОБНОВЛЯЕМ_РАЗ_В_МС);
     return () => { отменено = true; clearInterval(таймер); };
-  }, [inRoom, isClientMode, isAuthorized, roomId, user?.uid, isDbConnected, свояСсылка, логинПсихолога]);
+  }, [inRoom, isClientMode, isAuthorized, roomId, profileUid, isDbConnected, свояСсылка, логинПсихолога]);
   const handleNoteImageUpload = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
@@ -3288,7 +3308,7 @@ export default function App() {
       setUploadProgress(100);
       const newDeck = { name: tempDeckName || "Колода", ...buildDeckImages(uploadedFiles), createdAt: Date.now() };
       if (isDbConnected && user && !isClientMode) {
-        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_decks'), newDeck);
+        await addDoc(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_decks'), newDeck);
         notify("Колода сохранена в Облако ✓");
       } else {
         setLocalDecks(p => [...p, { ...newDeck, id: Date.now().toString() }]);
@@ -3320,7 +3340,7 @@ export default function App() {
         if (deckImages.cards.length === 0) return notify("Карты не найдены.");
         const newDeck = { name, ...deckImages, createdAt: Date.now() };
         if (isDbConnected && user && !isClientMode) {
-          await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_decks'), newDeck);
+          await addDoc(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_decks'), newDeck);
           notify(`Колода "${name}": ${deckImages.cards.length} карт ✓`);
           setActiveTab('cloud');
         } else {
@@ -3336,7 +3356,7 @@ export default function App() {
       if (linkArray.length === 0) return notify("Не найдено ни одной ссылки");
       const newDeck = { name, cards: linkArray, backImage: null, createdAt: Date.now() };
       if (isDbConnected && user && !isClientMode) {
-        await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_decks'), newDeck);
+        await addDoc(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_decks'), newDeck);
         notify(`Колода "${name}" сохранена: ${linkArray.length} карт ✓`);
         setActiveTab('cloud');
       } else {
@@ -3421,7 +3441,7 @@ export default function App() {
                   notify("Имя обновлено ✓");
                 } else {
                   try {
-                    await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'saved_decks', item.id), { name: trimmed });
+                    await updateDoc(doc(db, 'artifacts', appId, 'users', profileUid, 'saved_decks', item.id), { name: trimmed });
                     notify("Имя обновлено ✓");
                   } catch (e) {
                     notify("Ошибка: " + e.message);
@@ -3434,7 +3454,7 @@ export default function App() {
                 const ok = await askConfirm("Удалить колоду?");
                 if (ok) {
                   if (isLocalOnlyDeck) setLocalDecks(p => p.filter(d => d.id !== item.id));
-                  else await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'saved_decks', item.id));
+                  else await deleteDoc(doc(db, 'artifacts', appId, 'users', profileUid, 'saved_decks', item.id));
                   setFavoriteDeckIds(prev => prev.filter(id => id !== item.id));
                   setHiddenDeckIds(prev => prev.filter(id => id !== item.id));
                   notify("Удалено");
@@ -3454,7 +3474,7 @@ export default function App() {
       Загрузка кабинета...
     </div>
   );
-  if (!inRoom) return (
+  if (!inRoom || (!isClientMode && !profileUid)) return (
     <div className="min-h-screen flex items-center justify-center p-4 font-sans relative overflow-hidden" style={{ backgroundColor: COLORS.ink, color: COLORS.haze }}>
       {customDialog && (
         <div className="fixed inset-0 z-[500] flex items-center justify-center backdrop-blur-md p-4" style={{ backgroundColor: `${COLORS.ink}CC` }}>
@@ -3591,7 +3611,7 @@ export default function App() {
                           </button>
                           <button onClick={async () => {
                             if (await askConfirm('Удалить технику?')) {
-                              await deleteDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'saved_notes', note.id));
+                              await deleteDoc(doc(db, 'artifacts', appId, 'users', profileUid, 'saved_notes', note.id));
                             }
                           }} className="text-gray-400 hover:text-terra hover:bg-terra/10 p-1.5 rounded-lg transition-colors" title="Удалить">
                             <Trash2 size={16} />
@@ -3643,13 +3663,13 @@ export default function App() {
                       if (!noteTitleInput.trim() || !finalHtml.trim()) return notify("Заполните все поля");
                       try {
                         if (editingNoteId) {
-                          await updateDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'saved_notes', editingNoteId), {
+                          await updateDoc(doc(db, 'artifacts', appId, 'users', profileUid, 'saved_notes', editingNoteId), {
                             title: noteTitleInput.trim(),
                             text: finalHtml.trim()
                           });
                           notify("Техника обновлена!");
                         } else {
-                          await addDoc(collection(db, 'artifacts', appId, 'users', user.uid, 'saved_notes'), {
+                          await addDoc(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_notes'), {
                             title: noteTitleInput.trim(),
                             text: finalHtml.trim(),
                             createdAt: Date.now()
@@ -4079,8 +4099,8 @@ export default function App() {
         </div>
       )}
       
-      {isSubscribersOpen && !isClientMode && этоВладелица(user) && (
-        <ОкноПодписчиков onClose={() => setIsSubscribersOpen(false)} notify={notify} askConfirm={askConfirm} askPrompt={askPrompt} ошибкаТекст={getFriendlyErrorText} />
+      {isSubscribersOpen && !isClientMode && этоВладелица(user, профиль) && (
+        <ОкноПодписчиков профиль={профиль} onClose={() => setIsSubscribersOpen(false)} notify={notify} askConfirm={askConfirm} askPrompt={askPrompt} ошибкаТекст={getFriendlyErrorText} />
       )}
       {isFieldModalOpen && !isClientMode && (
         <div className="fixed inset-0 z-[150] flex items-center justify-center backdrop-blur-md p-4" style={{ backgroundColor: `${COLORS.ink}CC` }}>
@@ -4306,7 +4326,7 @@ export default function App() {
                       <LayoutGrid size={16} style={{ color: COLORS.forest }} />
                       <span className="text-[11px] font-bold" style={{ color: COLORS.ink }}>Оформление стола</span>
                     </button>
-                    {этоВладелица(user) && (
+                    {этоВладелица(user, профиль) && (
                       <button onClick={() => { setМенюОткрыто(false); setIsSubscribersOpen(true); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors hover:bg-black/5">
                         <Users size={16} style={{ color: COLORS.plum }} />
                         <span className="text-[11px] font-bold" style={{ color: COLORS.ink }}>Подписчики</span>
