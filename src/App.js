@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import NoteActions from './NoteActions';
+import OwnerPasswordForm from './OwnerPasswordForm';
+import { canSetOwnerPassword, loginOwner } from './ownerPassword.mjs';
 import { OWNER_EMAIL as ПОЧТА_ВЛАДЕЛИЦЫ, resolveProfile, matchesSession } from './cabinetProfile.mjs';
 import { initializeApp } from 'firebase/app';
 import {
@@ -9,7 +11,8 @@ import {
 import {
   getAuth, signInAnonymously, onAuthStateChanged, onIdTokenChanged, signOut,
   sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink,
-  signInWithCredential, linkWithCredential, EmailAuthProvider
+  signInWithCredential, linkWithCredential, EmailAuthProvider,
+  signInWithEmailAndPassword, updatePassword
 } from 'firebase/auth';
 import {
   getStorage, ref as storageRef, uploadString, getDownloadURL
@@ -1149,6 +1152,8 @@ export default function App() {
   const [clientNameInput, setClientNameInput] = useState('');
   const [userName, setUserName] = useState('');
   const [showKeyPrompt, setShowKeyPrompt] = useState(false);
+  const [passwordLogin, setPasswordLogin] = useState(false);
+  const [passwordSettings, setPasswordSettings] = useState(false);
   const [письмоОтправленоНа, setПисьмоОтправленоНа] = useState('');
   const [ссылкаВхода, setСсылкаВхода] = useState(''); // ссылка из письма, ждёт подтверждения почты
   const [cardsOnTable, setCardsOnTable] = useState([]);
@@ -2341,6 +2346,28 @@ export default function App() {
     return попытка.обещание;
   };
   продолжитьВходРеф.current = продолжитьВходПсихолога;
+  const входПоПаролю = (логин, пароль) => loginOwner(логин, пароль,
+    (почта, значение) => signInWithEmailAndPassword(auth, почта, значение),
+    async u => {
+      if (auth.currentUser?.uid !== u.uid) return false;
+      setUser(u);
+      setIsDbConnected(true);
+      const открыт = await продолжитьВходПсихолога(u);
+      if (открыт) {
+        setPasswordLogin(false);
+        setСсылкаВхода('');
+        setПисьмоОтправленоНа('');
+      }
+      return открыт;
+    });
+  const сохранитьПароль = async (_, пароль) => {
+    const текущий = auth.currentUser;
+    if (!canSetOwnerPassword(текущий, профиль)) throw new Error('Требуется основной вход');
+    await updatePassword(текущий, пароль);
+    setPasswordSettings(false);
+    notify('Пароль для входа сохранён', 5000);
+    return true;
+  };
   // Пока виден экран «Письмо отправлено»: письмо могли открыть в другой вкладке и привязать почту к тому же
   // анонимному пользователю (uid не меняется, onAuthStateChanged молчит). Поэтому слушаем смену токена,
   // раз в 3 секунды обновляем пользователя с сервера и проверяем сразу при возврате на вкладку.
@@ -3510,11 +3537,16 @@ export default function App() {
         
         <div className="space-y-4">
           {!isClientMode ? (
-            !showKeyPrompt ? (
+            passwordLogin && !ссылкаВхода && !письмоОтправленоНа ? (
+              <OwnerPasswordForm colors={COLORS} onSubmit={входПоПаролю} onCancel={() => setPasswordLogin(false)} />
+            ) : !showKeyPrompt ? (
               <div className="flex flex-col gap-4">
                 <button onClick={() => setShowKeyPrompt(true)} style={{ backgroundColor: COLORS.plum, color: 'white', border: 'none' }} className="w-full font-black py-5 rounded-2xl text-xs uppercase tracking-widest shadow-lg flex flex-col items-center gap-2 transition-all hover:opacity-90">
                   <Key size={24} /> ВОЙТИ КАК ПСИХОЛОГ
                 </button>
+                <button type="button" onClick={() => setPasswordLogin(true)}
+                  className="w-full font-bold text-sm py-3 rounded-2xl border"
+                  style={{ color: COLORS.forest, borderColor: COLORS.forest + '60' }}>Войти по паролю</button>
               </div>
             ) : (
               <div className="space-y-3">
@@ -3533,6 +3565,9 @@ export default function App() {
                         {isCheckingKey ? <span className="flex items-center justify-center gap-2"><Loader2 size={14} className="animate-spin" /> Проверка...</span> : (ссылкаВхода ? "Войти" : "Прислать ссылку для входа")}
                       </button>
                     </div>
+                    {!ссылкаВхода && <button type="button" onClick={() => setPasswordLogin(true)}
+                      disabled={isCheckingKey} className="w-full text-sm font-bold py-2"
+                      style={{color: COLORS.plum}}>Войти по паролю</button>}
                   </>
                 )}
               </div>
@@ -4099,6 +4134,13 @@ export default function App() {
         </div>
       )}
       
+      {passwordSettings && !isClientMode && canSetOwnerPassword(user, профиль) && (
+        <div className="fixed inset-0 z-[500] flex items-center justify-center backdrop-blur-md p-4" style={{ backgroundColor: COLORS.ink + 'CC' }}>
+          <div role="dialog" aria-modal="true" aria-label="Пароль для входа" className="bg-white rounded-3xl p-6 max-w-sm w-full max-h-[92vh] overflow-y-auto">
+            <OwnerPasswordForm colors={COLORS} setting onSubmit={сохранитьПароль} onCancel={() => setPasswordSettings(false)} />
+          </div>
+        </div>
+      )}
       {isSubscribersOpen && !isClientMode && этоВладелица(user, профиль) && (
         <ОкноПодписчиков профиль={профиль} onClose={() => setIsSubscribersOpen(false)} notify={notify} askConfirm={askConfirm} askPrompt={askPrompt} ошибкаТекст={getFriendlyErrorText} />
       )}
@@ -4330,6 +4372,12 @@ export default function App() {
                       <button onClick={() => { setМенюОткрыто(false); setIsSubscribersOpen(true); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors hover:bg-black/5">
                         <Users size={16} style={{ color: COLORS.plum }} />
                         <span className="text-[11px] font-bold" style={{ color: COLORS.ink }}>Подписчики</span>
+                      </button>
+                    )}
+                    {canSetOwnerPassword(user, профиль) && (
+                      <button onClick={() => { setМенюОткрыто(false); setPasswordSettings(true); }} className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-colors hover:bg-black/5">
+                        <Key size={16} style={{ color: COLORS.forest }} />
+                        <span className="text-[11px] font-bold" style={{color: COLORS.ink}}>Пароль для входа</span>
                       </button>
                     )}
                     <div className="h-px my-1" style={{ backgroundColor: `${COLORS.ink}10` }} />
