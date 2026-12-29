@@ -44,9 +44,10 @@ export default function OwnerPasswordForm({ colors, setting = false, onSubmit, o
         <span className="block mb-1">Повторите пароль</span>
         <input name="confirmation" type="password" autoComplete="new-password" required style={inputStyle} className={inputClass} />
       </label>}
+      {setting && <p className="text-xs leading-relaxed">Подтвердите основной аккаунт во всплывающем окне Google. Для обычного входа достаточно логина и пароля.</p>}
       {message && <p role="alert" className="text-sm font-bold" style={{ color: '#A52B22' }}>{message}</p>}
       <button type="submit" disabled={busy} className="w-full font-black py-4 rounded-2xl text-sm text-white disabled:opacity-60"
-        style={{backgroundColor: colors.forest}}>{busy ? 'Проверка…' : (setting ? 'Сохранить пароль' : 'Войти')}</button>
+        style={{backgroundColor: colors.forest}}>{busy ? 'Проверка…' : (setting ? 'Подтвердить в Google и сохранить' : 'Войти')}</button>
       <button type="button" disabled={busy} className="w-full text-center font-bold text-sm py-2"
         style={{color: colors.plum}} onClick={onCancel}>{setting ? 'Отмена' : 'Назад'}</button>
     </form>

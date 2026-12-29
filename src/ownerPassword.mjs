@@ -20,7 +20,11 @@ export function passwordError(error, setting) {
     case 'auth/network-request-failed': return 'Нет связи с сервером. Проверьте интернет.';
     case 'auth/requires-recent-login':
     case 'auth/user-token-expired':
-      return 'Для смены пароля нужно заново подтвердить основной вход. Войдите через Gmail и сразу откройте «Ещё» → «Пароль для входа».';
+      return 'Для смены пароля нужно заново подтвердить основной аккаунт Google.';
+    case 'auth/popup-blocked': return 'Браузер заблокировал окно Google. Разрешите всплывающие окна для кабинета и повторите попытку.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request': return 'Подтверждение в Google не завершено. Пароль не изменён.';
+    case 'auth/user-mismatch': return 'Выберите основной аккаунт Google, с которым связан кабинет.';
     case 'auth/weak-password':
     case 'auth/password-does-not-meet-requirements':
       return 'Firebase не принял пароль. Выберите более длинный пароль с буквами и цифрами.';

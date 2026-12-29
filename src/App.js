@@ -12,7 +12,7 @@ import {
   getAuth, signInAnonymously, onAuthStateChanged, onIdTokenChanged, signOut,
   sendSignInLinkToEmail, isSignInWithEmailLink, signInWithEmailLink,
   signInWithCredential, linkWithCredential, EmailAuthProvider,
-  signInWithEmailAndPassword, updatePassword
+  signInWithEmailAndPassword, updatePassword, GoogleAuthProvider, reauthenticateWithPopup
 } from 'firebase/auth';
 import {
   getStorage, ref as storageRef, uploadString, getDownloadURL
@@ -2363,6 +2363,12 @@ export default function App() {
   const сохранитьПароль = async (_, пароль) => {
     const текущий = auth.currentUser;
     if (!canSetOwnerPassword(текущий, профиль)) throw new Error('Требуется основной вход');
+    const google = new GoogleAuthProvider();
+    google.setCustomParameters({ login_hint: ПОЧТА_ВЛАДЕЛИЦЫ });
+    const подтверждение = await reauthenticateWithPopup(текущий, google);
+    if (подтверждение.user.uid !== текущий.uid || !canSetOwnerPassword(auth.currentUser, профиль)) {
+      throw Object.assign(new Error('Нужен основной аккаунт'), { code: 'auth/user-mismatch' });
+    }
     await updatePassword(текущий, пароль);
     setPasswordSettings(false);
     notify('Пароль для входа сохранён', 5000);
