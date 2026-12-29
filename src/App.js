@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import NoteActions from './NoteActions';
 import { initializeApp } from 'firebase/app';
 import {
   getFirestore, doc, onSnapshot, setDoc, getDoc,
@@ -3844,6 +3845,7 @@ export default function App() {
               <div className="space-y-4">
                 <h3 className="text-[12px] font-bold uppercase tracking-widest flex items-center gap-2 bg-gray-100 p-2 rounded-lg" style={{ color: COLORS.ink }}><Type size={16}/> Работа с заметками</h3>
                 <div className="text-sm text-gray-700 leading-relaxed px-2 space-y-3">
+                  <p>Нажмите <b>три точки на самой заметке</b>, чтобы открыть её меню. Психолог может выбрать «Удалить заметку». Остальные предметы останутся на столе. На отмену есть 10 секунд.</p>
                   <div className="flex items-start gap-3 bg-yellow-50 p-3 rounded-xl border border-yellow-100">
                     <div className="p-2 bg-white rounded-lg shadow-sm text-terra shrink-0"><Type size={16} /></div>
                     <div><b>Желтая (Общая):</b> Видят оба. И вы, и клиент можете печатать в ней текст одновременно.</div>
@@ -4789,6 +4791,8 @@ function DraggableElement({ element, onUpdate, onRemove, onPreview, maxZIndex, p
   const isText = element.type === 'text' || element.type === 'private-text';
   const isPrivate = element.type === 'private-text';
   const isLocked = element.isLocked;
+  // При уменьшении стола оставляем место и для касания, и для перетаскивания.
+  const noteButtonSize = Math.max(32, Math.min(geom.width * 0.46, 34 / boardScale));
   const getTouchDistance = (touches) => {
     const dx = touches[0].clientX - touches[1].clientX;
     const dy = touches[0].clientY - touches[1].clientY;
@@ -5139,20 +5143,23 @@ function DraggableElement({ element, onUpdate, onRemove, onPreview, maxZIndex, p
             <div 
               onMouseDown={handleDragStart} 
               onTouchStart={handleDragStart} 
-              className={`w-full h-8 flex items-center justify-between px-2 flex-shrink-0 cursor-grab active:cursor-grabbing border-b ${isPrivate ? 'bg-purple-200/50 border-purple-300/50 text-purple-700' : 'bg-yellow-200/50 border-yellow-300/50 text-yellow-800'}`}
+              className={`w-full flex items-center justify-between pl-1 pr-0.5 flex-shrink-0 cursor-grab active:cursor-grabbing border-b ${isPrivate ? 'bg-purple-200/50 border-purple-300/50 text-purple-700' : 'bg-yellow-200/50 border-yellow-300/50 text-yellow-800'}`}
             >
-              <div className="flex gap-1 items-center">
+              <div className="flex flex-wrap gap-0.5 items-center">
                 <button onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); document.execCommand('bold', false, null); handleTextInput(); }} className={`p-1 rounded transition-colors ${isPrivate ? 'hover:bg-purple-300/50' : 'hover:bg-yellow-300/50'}`} title="Жирный"><Bold size={12} strokeWidth={3} /></button>
                 <button onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); document.execCommand('italic', false, null); handleTextInput(); }} className={`p-1 rounded transition-colors ${isPrivate ? 'hover:bg-purple-300/50' : 'hover:bg-yellow-300/50'}`} title="Курсив"><Italic size={12} /></button>
                 <button onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); document.execCommand('underline', false, null); handleTextInput(); }} className={`p-1 rounded transition-colors ${isPrivate ? 'hover:bg-purple-300/50' : 'hover:bg-yellow-300/50'}`} title="Подчеркнутый"><Underline size={12} /></button>
                 <button onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); document.execCommand('strikeThrough', false, null); handleTextInput(); }} className={`p-1 rounded transition-colors ${isPrivate ? 'hover:bg-purple-300/50' : 'hover:bg-yellow-300/50'}`} title="Зачеркнутый"><Strikethrough size={12} /></button>
                 <button onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); document.execCommand('insertUnorderedList', false, null); handleTextInput(); }} className={`p-1 rounded transition-colors ${isPrivate ? 'hover:bg-purple-300/50' : 'hover:bg-yellow-300/50'}`} title="Список"><List size={12} /></button>
               </div>
-              <div className="flex gap-1.5 opacity-30 pr-2 pointer-events-none">
-                <div className="w-1 h-1 rounded-full bg-current" />
-                <div className="w-1 h-1 rounded-full bg-current" />
-                <div className="w-1 h-1 rounded-full bg-current" />
-              </div>
+              <NoteActions
+                size={noteButtonSize} isPrivate={isPrivate} isLocked={isLocked}
+                disabled={isLaserMode && !isClientMode}
+                onRaise={() => onUpdate({ zIndex: maxZIndex + 1 })}
+                onRotate={angle => onUpdate({ rotation: (geom.rotation + angle + 360) % 360 })}
+                onLock={isClientMode ? null : () => onUpdate({ isLocked: !isLocked })}
+                onRemove={isClientMode ? null : onRemove}
+              />
             </div>
             <div 
               ref={contentEditableRef}
