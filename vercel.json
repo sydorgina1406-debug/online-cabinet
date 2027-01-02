@@ -1,4 +1,7 @@
 {
+  "functions": {
+    "api/author-deck.mjs": { "includeFiles": "protected/otvet/*.bin" }
+  },
   "redirects": [
     {
       "source": "/(.*)",

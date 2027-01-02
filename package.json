@@ -11,6 +11,8 @@
   },
   "scripts": {
     "start": "react-scripts start",
+    "test": "node --test tests/*.test.mjs",
+    "prebuild": "node scripts/check-deck.mjs",
     "build": "react-scripts build"
   },
   "browserslist": {

@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { appId, firebaseConfig } from './firebaseConfig.mjs';
+import { authorFile, canEditDeck, hiddenInLibrary, isAuthorDeck, libraryDecks } from './authorDeck.mjs';
+import { CardAccess, CardImage, useCardAccess } from './AuthorCards';
 import NoteActions from './NoteActions';
 import OwnerPasswordForm from './OwnerPasswordForm';
 import { canSetOwnerPassword, loginOwner } from './ownerPassword.mjs';
@@ -28,23 +31,8 @@ import {
   Bold, Italic, Underline, Strikethrough, List, MonitorPlay, Search, Star
 } from 'lucide-react';
 
-const firebaseConfig = {
-  apiKey: "AIzaSyBUPWtHxkVVoXZK5V_WeCEAQjBaYjf9uwY",
-  authDomain: "mak-space-yulia.firebaseapp.com",
-  projectId: "mak-space-yulia",
-  storageBucket: "mak-space-yulia.appspot.com",
-  messagingSenderId: "324239633120",
-  appId: "1:324239633120:web:b581fdd4a1ff79f92ffe85",
-  measurementId: "G-ZGQQFDQL3G"
-};
-
-const appId = "mak-space-yulia-sudorgina";
-const ROOT_DRIVE_FOLDER_ID = "19-ZI-4tzVgRntc34yJTPGAVzZpyKksHl";
 const DRIVE_API_KEY = "AIzaSyDXSTiw-Sd2jZve2Yv7bnbVRIAYcPre3N4";
 
-// Встроенные колоды лежат на самом сайте: берём с того адреса, где открыт кабинет.
-const PLATFORM_BASE_URL = window.location.origin;
-const PLATFORM_DECKS_URL = `${PLATFORM_BASE_URL}/decks.json`;
 const BOARD_SIZE = 3000;
 const MIN_BOARD_SCALE = 0.35;
 const MAX_BOARD_SCALE = 1.6;
@@ -247,13 +235,13 @@ const FigureIcon = ({ gender, color, viewMode = 'side', rotation = 0, name = '',
   );
 };
 
-const loadPlatformDecks = async () => {
+const loadOwnerDecks = async (archive) => {
   try {
-    const res = await fetch(PLATFORM_DECKS_URL + '?t=' + Date.now());
+    const res = await fetch(archive + '/decks.json');
     if (!res.ok) return [];
     const decksConfig = await res.json();
     return decksConfig.map(deck => {
-      const base = deck.folder ? `${PLATFORM_BASE_URL}/${deck.folder}` : PLATFORM_BASE_URL;
+      const base = deck.folder ? `${archive}/${deck.folder}` : archive;
       return {
         id: `platform_${deck.id}`,
         name: deck.name,
@@ -263,7 +251,7 @@ const loadPlatformDecks = async () => {
       };
     });
   } catch (e) {
-    console.error('Ошибка загрузки колод платформы:', e);
+    console.error('Ошибка загрузки личного архива:', e);
     return [];
   }
 };
@@ -395,6 +383,10 @@ const очиститьСтарыеКопииСтола = () => {
 // public/data/room_<roomId> (roomId уже начинается с room_ — так и оставлено), курсоры
 // public/data/room_<roomId>_cursors и личные заметки психолога users/<uid>/private_room_notes/<roomId>/items.
 // users/<uid>/saved_notes, saved_decks и список подписчиков сюда не входят.
+const publishCardAccess = (room, data) => {
+  const ref = doc(db, 'artifacts', appId, 'public', 'data', `room_${room}`, '_author_access');
+  return data ? setDoc(ref, data) : deleteDoc(ref);
+};
 const публичнаяКомната = (идКомнаты) => collection(db, 'artifacts', appId, 'public', 'data', `room_${идКомнаты}`);
 const личныеЗаметкиКомнаты = (uid, идКомнаты) => collection(db, 'artifacts', appId, 'users', uid, 'private_room_notes', идКомнаты, 'items');
 // Забытая комната: психолог не был в ней дольше 12 часов (или отметки нет вовсе), а на столе или в
@@ -579,7 +571,7 @@ const getImageDimensionsFast = async (src) => {
   return img ? { w: img.naturalWidth || img.width, h: img.naturalHeight || img.height } : null;
 };
 const preloadDeckImages = (deck, limit = 40) => {
-  if (!deck || typeof window === 'undefined') return;
+  if (!deck || isAuthorDeck(deck) || typeof window === 'undefined') return;
   const urls = new Set();
   // Предзагружаем мелкие версии — именно они показываются в библиотеке,
   // поэтому колода открывается заметно быстрее.
@@ -618,9 +610,9 @@ const loadDriveFolderFiles = async (folderId, apiKey, imagesOnly = true) => {
   } while (pageToken);
   return files.sort(sortByFileName);
 };
-const loadBaseDecks = async (notifyCb) => {
+const loadBaseDecks = async (folderId) => {
   try {
-    const allItems = await loadDriveFolderFiles(ROOT_DRIVE_FOLDER_ID, DRIVE_API_KEY, false);
+    const allItems = await loadDriveFolderFiles(folderId, DRIVE_API_KEY, false);
     const folders = allItems.filter(f => f.mimeType === 'application/vnd.google-apps.folder');
     const images = allItems.filter(f => f.mimeType.includes('image/'));
     const loadedDecks = [];
@@ -633,7 +625,7 @@ const loadBaseDecks = async (notifyCb) => {
         }
       }
     } else if (images.length > 0) {
-      const deck = buildDeckFromFiles(images, { id: ROOT_DRIVE_FOLDER_ID, name: "Базовая колода", isBaseDeck: true });
+      const deck = buildDeckFromFiles(images, { id: folderId, name: "Базовая колода", isBaseDeck: true });
       if (deck.cards.length > 0) {
         loadedDecks.push(deck);
       }
@@ -1160,8 +1152,8 @@ export default function App() {
   const [localDecks, setLocalDecks] = useState([]);
   const [cloudDecks, setCloudDecks] = useState([]);
   const [baseDecks, setBaseDecks] = useState([]);
-  const [platformDecks, setPlatformDecks] = useState([]);
-  const [isPlatformDecksLoading, setIsPlatformDecksLoading] = useState(false);
+  const [archiveDecks, setArchiveDecks] = useState([]);
+  const [guestAccess, setGuestAccess] = useState(null);
   const [isBaseDecksLoading, setIsBaseDecksLoading] = useState(false);
   const [selectedDeckId, setSelectedDeckId] = useState(null);
   const [activeDeckData, setActiveDeckData] = useState(null);
@@ -2089,22 +2081,28 @@ export default function App() {
   const writeElementToRoom = (targetRoomId, element) => setDoc(getElementDocRef(targetRoomId, element), element);
   const updateElementOnTable = (element, updates) => updateDoc(getElementDocRef(roomId, element), updates).catch(e => notify("Ошибка сохранения объекта: " + getFriendlyErrorText(e)));
   const deleteElementFromRoom = (targetRoomId, element) => deleteDoc(getElementDocRef(targetRoomId, element));
+  const ownerLibrary = !isClientMode && этоВладелица(user, профиль);
+  const deckSession = useCardAccess({
+    user, host: isClientMode ? null : profileUid, room: inRoom && isAuthorized ? roomId : null,
+    guest: isClientMode ? guestAccess : null, active: activeDeckData, open: isLibraryDeckFlipped,
+    table: cardsOnTable, publish: publishCardAccess
+  });
+  const archive = ownerLibrary && deckSession.library?.archive;
+  const drive = ownerLibrary && deckSession.library?.drive;
   useEffect(() => {
-    if (inRoom && !isClientMode) {
-      // встроенные колоды лежат на самом сайте и открываются, даже если
-      // Google Диск не отвечает — это запас на случай сбоя посреди сессии
-      setIsPlatformDecksLoading(true);
-      loadPlatformDecks().then(decks => {
-        setPlatformDecks(decks.map(колода => ({ ...колода, isOffline: true })));
-        setIsPlatformDecksLoading(false);
-      });
-      setIsBaseDecksLoading(true);
-      loadBaseDecks((msg) => notify(msg, 6000)).then(decks => {
+    let stopped = false;
+    setArchiveDecks([]);
+    setBaseDecks([]);
+    setIsBaseDecksLoading(!!drive);
+    if (archive) loadOwnerDecks(archive).then(decks => { if (!stopped) setArchiveDecks(decks); });
+    if (drive) loadBaseDecks(drive).then(decks => {
+      if (!stopped) {
         setBaseDecks(decks);
         setIsBaseDecksLoading(false);
-      });
-    }
-  }, [inRoom, isClientMode]);
+      }
+    });
+    return () => { stopped = true; };
+  }, [archive, drive]);
   useEffect(() => {
     if (!profileUid || !isDbConnected || isClientMode) {
       setCloudDecks([]);
@@ -2112,7 +2110,7 @@ export default function App() {
       return;
     }
     const unsubDecks = onSnapshot(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_decks'), (s) => {
-      setCloudDecks(s.docs.map(d => ({ id: d.id, ...d.data() })));
+      setCloudDecks(s.docs.map(d => ({ ...d.data(), id: d.id })));
     });
     const unsubNotes = onSnapshot(collection(db, 'artifacts', appId, 'users', profileUid, 'saved_notes'), (s) => {
       setSavedNotes(s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => b.createdAt - a.createdAt));
@@ -2128,6 +2126,7 @@ export default function App() {
     const mergeElements = () => setCardsOnTable([...publicElements, ...privateElements]);
     const tUnsub = onSnapshot(publicRoomCollectionRef(roomId), (snap) => {
       const cards = [];
+      let roomAccess = null;
       let естьТаймер = false;
       let естьКолода = false;
       snap.docs.forEach(d => {
@@ -2150,6 +2149,7 @@ export default function App() {
           if (libraryData.isFullscreen !== undefined && !window._isClientMode) setIsLibraryFullscreen(libraryData.isFullscreen);
           if (libraryData.isFlipped !== undefined) setIsLibraryDeckFlipped(libraryData.isFlipped);
         }
+        else if (d.id === '_author_access') roomAccess = { ...data, room: roomId };
         else if (d.id === '_active_deck') { естьКолода = true; setActiveDeckData(data); }
         else if (d.id === '_timer_state') { естьТаймер = true; setSessionTimer(data); }
         else if (!d.id.startsWith('_')) {
@@ -2165,6 +2165,7 @@ export default function App() {
         }
       });
       // таймер и колода убраны (например, «Завершить сессию») — убираем и у себя
+      if (isClientMode) setGuestAccess(roomAccess);
       if (!естьТаймер) setSessionTimer(null);
       if (!естьКолода && !идётЗаписьКолоды.current) setActiveDeckData(null);
       publicElements = cards;
@@ -2254,7 +2255,13 @@ export default function App() {
   };
   const selectDeck = async (deck) => {
     if (isClientMode) return;
+    if (isAuthorDeck(deck) && !deckSession.access) {
+      deckSession.retry();
+      notify("Проверяю доступ к авторской колоде. Попробуйте ещё раз через несколько секунд.");
+      return;
+    }
     идётЗаписьКолоды.current = true;
+    setIsLibraryDeckFlipped(false);
     setSelectedDeckId(deck.id);
     setActiveDeckData(deck);
     preloadDeckImages(deck);
@@ -2265,7 +2272,8 @@ export default function App() {
       return;
     }
     try {
-      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', `room_${currentRoomId}`, '_active_deck'), {
+      const batch = writeBatch(db);
+      batch.set(publicRoomDocRef(currentRoomId, '_active_deck'), {
         id: deck.id,
         name: deck.name,
         cards: deck.cards || [],
@@ -2273,7 +2281,8 @@ export default function App() {
         boxImage: deck.boxImage || null,
         cardBacks: deck.cardBacks || []
       });
-      syncLibraryUI({ isFlipped: false });
+      batch.set(publicRoomDocRef(currentRoomId, '_library_state'), { isFlipped: false }, { merge: true });
+      await batch.commit();
       notify(`Колода "${deck.name}" активирована ✓`);
     } catch(e) {
       notify("Ошибка синхронизации: " + e.message);
@@ -2772,6 +2781,10 @@ export default function App() {
           };
           img.src = src;
         });
+        if (authorFile(url)) {
+          try { return await tryLoad(await deckSession.access.image(url)); }
+          catch { return null; }
+        }
         const driveImageId = extractDriveImageId(url);
         const directDriveUrl = driveImageId ? `https://lh3.googleusercontent.com/d/${driveImageId}=w1000` : null;
         const proxies = [
@@ -3205,7 +3218,7 @@ export default function App() {
     const isField = type === 'field';
     let width = isField ? 800 : (type === 'figure' ? 80 : (type === 'arrow' ? 60 : (type === 'token' ? 45 : (type === 'text' || type === 'private-text' ? 200 : 160))));
     let height = isField ? 600 : (type === 'figure' ? 80 : (type === 'arrow' ? 60 : (type === 'token' ? 45 : (type === 'text' || type === 'private-text' ? 100 : 240))));
-    if (type === 'card' && data.img) {
+    if (type === 'card' && data.img && !authorFile(data.img)) {
       preloadImage(data.img);
       preloadImage(data.backImg);
       try {
@@ -3400,13 +3413,14 @@ export default function App() {
   const toggleDeckFavorite = (item) => {
     const isFavorite = favoriteDeckIds.includes(item.id);
     setFavoriteDeckIds(prev => isFavorite ? prev.filter(id => id !== item.id) : [item.id, ...prev]);
-    if (!isFavorite && hiddenDeckIds.includes(item.id)) {
+    if (!isFavorite && hiddenInLibrary(item, hiddenDeckIds)) {
       setHiddenDeckIds(prev => prev.filter(id => id !== item.id));
     }
     notify(isFavorite ? "Убрано из избранного" : "Колода закреплена в избранном ✓");
   };
   const toggleDeckHidden = (item) => {
-    const isHidden = hiddenDeckIds.includes(item.id);
+    if (isAuthorDeck(item)) return;
+    const isHidden = hiddenInLibrary(item, hiddenDeckIds);
     if (isHidden) {
       setHiddenDeckIds(prev => prev.filter(id => id !== item.id));
       notify("Колода снова видна ✓");
@@ -3419,40 +3433,41 @@ export default function App() {
   const matchesDeckSearch = (item) => {
     const query = deckSearch.trim().toLowerCase();
     if (!query) return true;
-    const source = item.isPlatformDeck ? 'платформа база' : item.isBaseDeck ? 'google drive облако' : 'мои личные';
+    const source = isAuthorDeck(item) ? 'платформа база авторская колода' : item.isPlatformDeck ? 'архив' : item.isBaseDeck ? 'google drive облако' : 'мои личные';
     return `${item.name || ''} ${source}`.toLowerCase().includes(query);
   };
-  const allLibraryDecks = [...baseDecks, ...cloudDecks, ...platformDecks, ...localDecks];
-  const currentLibraryDecks = activeTab === 'local' ? localDecks : [...baseDecks, ...cloudDecks, ...platformDecks];
+  const decks = libraryDecks(cloudDecks, [...baseDecks, ...archiveDecks], ownerLibrary);
+  const allLibraryDecks = [...decks, ...localDecks];
+  const currentLibraryDecks = activeTab === 'local' ? localDecks : decks;
   const favoriteDecks = favoriteDeckIds
     .map(id => allLibraryDecks.find(deck => deck.id === id))
     .filter(Boolean)
     .filter(item => matchesDeckSearch(item))
-    .filter(item => showHiddenDecks || !hiddenDeckIds.includes(item.id));
+    .filter(item => showHiddenDecks || !hiddenInLibrary(item, hiddenDeckIds));
   const visibleLibraryDecks = currentLibraryDecks
     .filter(item => !favoriteDeckIds.includes(item.id))
     .filter(item => matchesDeckSearch(item))
-    .filter(item => showHiddenDecks || !hiddenDeckIds.includes(item.id));
-  const hiddenDecksCount = currentLibraryDecks.filter(item => hiddenDeckIds.includes(item.id)).length;
+    .filter(item => showHiddenDecks || !hiddenInLibrary(item, hiddenDeckIds));
+  const hiddenDecksCount = currentLibraryDecks.filter(item => hiddenInLibrary(item, hiddenDeckIds)).length;
   const renderDeckItem = (item, area = 'list') => {
     const isFavorite = favoriteDeckIds.includes(item.id);
-    const isHidden = hiddenDeckIds.includes(item.id);
+    const isHidden = hiddenInLibrary(item, hiddenDeckIds);
+    const author = isAuthorDeck(item);
     const isLocalOnlyDeck = localDecks.some(deck => deck.id === item.id);
-    const canEditDeck = !item.isBaseDeck && !item.isPlatformDeck;
     return (
       <div key={`${area}_${item.id}`} className={`group flex items-center gap-3 p-3 rounded-2xl transition-all relative border flex-shrink-0 ${selectedDeckId === item.id ? 'bg-white shadow-sm border-white' : 'border-transparent hover:bg-black/5'} ${isHidden ? 'opacity-50' : ''}`}>
         <button onClick={() => selectDeck(item)} className="flex-1 flex items-center gap-3 text-left overflow-hidden hover:opacity-70">
           <div className="w-10 h-10 rounded-xl bg-white flex items-center justify-center overflow-hidden border flex-shrink-0 shadow-sm" style={{ borderColor: `${COLORS.ink}10` }}>
-            {(item.boxImage || item.backImage) ? <img src={getSmallImageUrl(item.boxImage || item.backImage, 200)} loading="lazy" decoding="async" className="w-full h-full object-contain" alt="" /> : <FolderOpen size={16} color={`${COLORS.ink}4D`} />}
+            {(item.boxImage || item.backImage) ? <CardImage small src={getSmallImageUrl(item.boxImage || item.backImage, 200)} loading="lazy" decoding="async" className="w-full h-full object-contain" alt="" /> : <FolderOpen size={16} color={`${COLORS.ink}4D`} />}
           </div>
           <div className="flex flex-col overflow-hidden">
-            <span className="text-[10px] font-bold truncate uppercase" style={{ color: COLORS.ink }}>{item.name}</span>
+            <span className={`text-[10px] font-bold uppercase ${author ? 'leading-snug' : 'truncate'}`} style={{ color: COLORS.ink }}>{item.name}</span>
             <div className="flex items-center gap-1.5 flex-wrap">
               {isFavorite && <span className="text-[7px] font-black uppercase tracking-widest flex items-center gap-1" style={{ color: COLORS.terra }}><Star size={8} fill={COLORS.terra} /> Избранное</span>}
               {isHidden && <span className="text-[7px] font-black uppercase tracking-widest" style={{ color: `${COLORS.ink}50` }}>Скрыта</span>}
-              {item.isPlatformDeck && <span className="text-[8px] font-bold uppercase tracking-widest" style={{ color: COLORS.forest }}>Платформа</span>}
+              {author && <span className="text-[8px] font-bold uppercase tracking-widest" style={{ color: COLORS.forest }} title="Встроенная колода из 70 карт">Авторская колода</span>}
+              {!author && item.isPlatformDeck && <span className="text-[8px] font-bold uppercase tracking-widest" style={{ color: COLORS.forest }}>Личный архив</span>}
               {item.isBaseDeck && <span className="text-[8px] font-bold uppercase tracking-widest" style={{ color: `${COLORS.ink}50` }}>Google Drive</span>}
-              {item.isOffline && <span className="text-[8px] font-bold uppercase tracking-widest" style={{ color: COLORS.forest }}>Всегда доступна</span>}
             </div>
           </div>
         </button>
@@ -3460,10 +3475,10 @@ export default function App() {
           <button onClick={() => toggleDeckFavorite(item)} className="p-2 rounded-xl transition-colors hover:bg-black/5" style={{ color: isFavorite ? COLORS.terra : `${COLORS.ink}70` }} title={isFavorite ? "Убрать из избранного" : "Закрепить в избранном"}>
             <Star size={15} fill={isFavorite ? COLORS.terra : 'none'} />
           </button>
-          <button onClick={() => toggleDeckHidden(item)} className="p-2 rounded-xl transition-colors hover:bg-black/5" style={{ color: isHidden ? COLORS.forest : `${COLORS.ink}70` }} title={isHidden ? "Показать колоду" : "Скрыть колоду"}>
+          {!author && <button onClick={() => toggleDeckHidden(item)} className="p-2 rounded-xl transition-colors hover:bg-black/5" style={{ color: isHidden ? COLORS.forest : `${COLORS.ink}70` }} title={isHidden ? "Показать колоду" : "Скрыть колоду"}>
             {isHidden ? <Eye size={15} /> : <EyeOff size={15} />}
-          </button>
-          {canEditDeck && (
+          </button>}
+          {canEditDeck(item) && (
             <>
               <button onClick={async () => {
                 const newName = await askPrompt("Новое имя колоды:", item.name);
@@ -3484,6 +3499,7 @@ export default function App() {
                 <Edit2 size={15} />
               </button>
               <button onClick={async () => {
+                if (!canEditDeck(item)) return;
                 const ok = await askConfirm("Удалить колоду?");
                 if (ok) {
                   if (isLocalOnlyDeck) setLocalDecks(p => p.filter(d => d.id !== item.id));
@@ -3608,6 +3624,7 @@ export default function App() {
     </div>
   );
   return (
+    <CardAccess.Provider value={deckSession.access}>
     <div className="flex flex-col h-screen overflow-hidden font-sans select-none relative" style={{ backgroundColor: COLORS.haze }}>
       {notification && (
         <div className="fixed top-24 left-1/2 -translate-x-1/2 z-[600] text-white px-8 py-3 rounded-full shadow-2xl text-sm font-bold flex items-center gap-2 border" style={{ backgroundColor: COLORS.ink, borderColor: `${COLORS.plum}33` }}>
@@ -3979,8 +3996,8 @@ export default function App() {
                 <div className="text-sm text-gray-700 leading-relaxed px-2 space-y-3">
                   <p>Вызывается длинной кнопкой <b>«Библиотека Мастера»</b> в самом низу экрана.</p>
                   <ul className="space-y-1 list-disc list-inside grid grid-cols-1 md:grid-cols-2">
-                    <li><b>КАРТЫ:</b> все ваши колоды — и общие колоды платформы, и те, что вы подключили сами. Подключённые вами колоды видите только вы, других психологов они не касаются.</li>
-                    <li>Колоды с пометкой <b>«Всегда доступна»</b> лежат на самой платформе. Они открываются, даже если Google Диск не отвечает — это запас на случай сбоя посреди сессии.</li>
+                    <li>Во вкладке <b>КАРТЫ</b> находятся авторская колода «Ответ, который ты ищешь» и ваши личные колоды. Подключённые вами колоды видны только вам.</li>
+                    <li>В авторской колоде 70 карт. Она работает без Google Диска. Её можно закрепить в избранном. Скрыть, переименовать или удалить её нельзя.</li>
                     <li><b>ЗАГРУЗКА КОЛОД:</b> здесь только кнопка «Вставить ссылку на папку с картами» и памятка. Сама колода после добавления появляется во вкладке <b>КАРТЫ</b>, а не здесь — так и задумано, эта вкладка остаётся пустой.</li>
                   </ul>
                   <div className="bg-plum/10 p-3 rounded-lg border border-plum/20 mt-2">
@@ -4614,7 +4631,7 @@ export default function App() {
                     <button onClick={() => setActiveTab('cloud')} className={`flex-1 py-2 px-1 text-[8.5px] font-black rounded-lg transition-all whitespace-nowrap ${activeTab === 'cloud' ? 'bg-white shadow-sm text-plum' : 'hover:opacity-70 text-ink/60'}`}>КАРТЫ</button>
                     <button onClick={() => setActiveTab('local')} className={`flex-1 py-2 px-1 text-[8.5px] font-black rounded-lg transition-all whitespace-nowrap ${activeTab === 'local' ? 'bg-white shadow-sm text-plum' : 'hover:opacity-70 text-ink/60'}`}>ЗАГРУЗКА КОЛОД</button>
                   </div>
-                  
+
                   {activeTab === 'local' && (
                     <div className="flex flex-col gap-3 flex-shrink-0">
                       <div className="rounded-2xl p-3 text-[9px] leading-relaxed" style={{ backgroundColor: `${COLORS.forest}12`, color: COLORS.forest, border: `1px solid ${COLORS.forest}25` }}>
@@ -4635,7 +4652,8 @@ export default function App() {
                       </button>
                     </div>
                   )}
-                  {activeTab === 'platform' && isPlatformDecksLoading && <div className="flex justify-center py-4 flex-shrink-0"><Loader2 size={20} className="animate-spin" style={{ color: COLORS.plum }} /></div>}
+                  {deckSession.failed && <button onClick={deckSession.retry} className="text-xs text-left p-2" style={{ color: COLORS.plum }}>Не удалось открыть встроенную колоду. Повторить проверку</button>}
+                  {deckSession.shareError && <p className="text-xs p-2" style={{ color: COLORS.plum }}>Восстанавливаю показ карт клиенту…</p>}
                   {activeTab === 'cloud' && isBaseDecksLoading && <div className="flex justify-center py-4 flex-shrink-0"><Loader2 size={20} className="animate-spin" style={{ color: COLORS.plum }} /></div>}
                   
                     <div className="flex flex-col gap-2 flex-shrink-0">
@@ -4672,7 +4690,7 @@ export default function App() {
                     <div className="text-[9px] font-black uppercase tracking-widest flex-shrink-0" style={{ color: `${COLORS.ink}60` }}>Все колоды</div>
                   )}
                   {visibleLibraryDecks.map(item => renderDeckItem(item))}
-                  {visibleLibraryDecks.length === 0 && favoriteDecks.length === 0 && !isPlatformDecksLoading && !isBaseDecksLoading && (
+                  {visibleLibraryDecks.length === 0 && favoriteDecks.length === 0 && !isBaseDecksLoading && (
                     <div className="text-[9px] text-center font-bold py-5 px-3 rounded-2xl flex-shrink-0" style={{ color: `${COLORS.ink}55`, backgroundColor: `${COLORS.ink}06` }}>
                       {deckSearch ? "По этому запросу колод не найдено" : activeTab === 'cloud' ? "Колод пока нет" : activeTab === 'local' ? "Здесь вы подключаете свои колоды. Нажмите «Вставить ссылку на папку с картами» — готовая колода появится во вкладке КАРТЫ." : showHiddenDecks ? "В этой вкладке пока нет колод" : "Нет видимых колод. Включите «Показать скрытые», если вы их скрывали."}
                     </div>
@@ -4728,9 +4746,9 @@ export default function App() {
                             if (isLibraryFullscreen) toggleLibrary();
                           }} className={`relative flex-shrink-0 h-28 md:h-40 rounded-2xl group transition-all flex items-center justify-center ${isUsed ? 'opacity-40 cursor-not-allowed grayscale' : 'shadow-sm hover:shadow-lg hover:scale-105'}`}>
                             {isLibraryDeckFlipped
-                              ? <img src={getSmallImageUrl(img, 300)} loading="lazy" decoding="async" onLoad={отметитьКартуЗагруженной} onError={отметитьКартуЗагруженной} className="h-full w-auto min-w-[4.5rem] md:min-w-[6rem] object-contain rounded-2xl bg-white shadow-sm" alt={`Карта ${idx + 1}`} />
+                              ? <CardImage small src={getSmallImageUrl(img, 300)} loading="lazy" decoding="async" onLoad={отметитьКартуЗагруженной} onError={отметитьКартуЗагруженной} className="h-full w-auto min-w-[4.5rem] md:min-w-[6rem] object-contain rounded-2xl bg-white shadow-sm" alt={`Карта ${idx + 1}`} />
                               : <div className="h-full w-20 md:w-28 flex items-center justify-center rounded-2xl overflow-hidden relative shadow-sm border border-white/20" style={{ backgroundImage: `linear-gradient(to bottom right, ${COLORS.forest}, ${COLORS.ink})` }}>
-                                {cardBackImage ? <img src={getSmallImageUrl(cardBackImage, 300)} loading="lazy" decoding="async" onLoad={отметитьКартуЗагруженной} onError={отметитьКартуЗагруженной} className="w-full h-full object-cover absolute inset-0 pointer-events-none" alt="Рубашка" /> : <Layers size={40} className="text-white opacity-30" />}
+                                {cardBackImage ? <CardImage small src={getSmallImageUrl(cardBackImage, 300)} loading="lazy" decoding="async" onLoad={отметитьКартуЗагруженной} onError={отметитьКартуЗагруженной} className="w-full h-full object-cover absolute inset-0 pointer-events-none" alt="Рубашка" /> : <Layers size={40} className="text-white opacity-30" />}
                               </div>}
                             <div className="absolute top-2 left-2 text-white text-[10px] font-black px-2 py-0.5 rounded-md z-10 pointer-events-none backdrop-blur-md bg-black/40 border border-white/20 shadow-sm">{idx + 1}</div>
                             {isUsed && (
@@ -4786,7 +4804,7 @@ export default function App() {
           <button className="absolute top-6 right-6 text-white p-2 rounded-full transition-all hover:opacity-70" style={{ backgroundColor: 'rgba(255,255,255,0.1)' }}>
             <X size={40} />
           </button>
-          <img src={previewCard.img} decoding="async" className="max-h-[85vh] max-w-[90vw] h-auto w-auto rounded-2xl shadow-2xl bg-white object-contain" style={{ animation: 'scaleIn 0.2s ease-out' }} alt="Карта" />
+          <CardImage src={previewCard.img} decoding="async" className="max-h-[85vh] max-w-[90vw] h-auto w-auto rounded-2xl shadow-2xl bg-white object-contain" style={{ animation: 'scaleIn 0.2s ease-out' }} alt="Карта" />
         </div>
       )}
       <style>{`
@@ -4808,6 +4826,7 @@ export default function App() {
         @keyframes popup { from { opacity: 0; transform: translateY(-10px) scale(0.95) translateX(-50%); } to { opacity: 1; transform: translateY(0) scale(1) translateX(-50%); } }
       `}</style>
     </div>
+    </CardAccess.Provider>
   );
 }
 function DraggableElement({ element, onUpdate, onRemove, onPreview, maxZIndex, playSound, isMuted, isClientMode, currentUser, currentUserName, onNotify, boardRef, boardScale = 1, globalFigureView, isLaserMode }) {
@@ -5265,11 +5284,11 @@ function DraggableElement({ element, onUpdate, onRemove, onPreview, maxZIndex, p
             ) : (
               <>
                 <div className="absolute inset-0 rounded-[1rem] overflow-hidden flex items-center justify-center bg-white border border-black/5" style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden' }}>
-                  <img src={getSmallImageUrl(element.img, ШИРИНА_КАРТЫ_НА_СТОЛЕ)} decoding="async" fetchPriority="high" className="w-full h-full object-contain pointer-events-none" alt="Карта" />
+                  <CardImage src={getSmallImageUrl(element.img, ШИРИНА_КАРТЫ_НА_СТОЛЕ)} decoding="async" fetchpriority="high" className="w-full h-full object-contain pointer-events-none" alt="Карта" />
                 </div>
                 <div className="absolute inset-0 rounded-[1rem] overflow-hidden flex items-center justify-center border border-white/10" style={{ backfaceVisibility: 'hidden', WebkitBackfaceVisibility: 'hidden', transform: 'rotateY(180deg)', backgroundImage: `linear-gradient(to bottom right, ${COLORS.forest}, ${COLORS.ink})` }}>
                   {element.backImg
-                    ? <img src={getSmallImageUrl(element.backImg, ШИРИНА_КАРТЫ_НА_СТОЛЕ)} decoding="async" fetchPriority="high" className="w-full h-full object-cover absolute inset-0 pointer-events-none" alt="Рубашка" />
+                    ? <CardImage src={getSmallImageUrl(element.backImg, ШИРИНА_КАРТЫ_НА_СТОЛЕ)} decoding="async" fetchpriority="high" className="w-full h-full object-cover absolute inset-0 pointer-events-none" alt="Рубашка" />
                     : <div className="flex flex-col items-center justify-center gap-2 opacity-30"><Layers size={40} className="text-white" /><span className="text-[10px] text-white font-black uppercase tracking-widest leading-none">MAK SPACE</span></div>}
                 </div>
               </>
